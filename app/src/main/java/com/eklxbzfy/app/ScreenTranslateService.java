@@ -80,7 +80,8 @@ public class ScreenTranslateService extends Service {
 					.setContentText("点击悬浮层可停止")
 					.setSmallIcon(android.R.drawable.ic_menu_view)
 					.build();
-			startForeground(1, n);
+			// Android 10+ 必须声明前台服务类型，否则 Android 14 会抛异常
+			startForeground(1, n, android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
 		}
 	}
 
