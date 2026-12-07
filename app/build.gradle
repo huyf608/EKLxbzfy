@@ -14,9 +14,23 @@ android {
         versionName "1.0"
     }
 
+    signingConfigs {
+        // 固定签名：CI 每次构建签名一致，才支持覆盖安装
+        debug {
+            storeFile file("eklxbzfy.jks")
+            storePassword "eklxbzfy123"
+            keyAlias "eklxbzfy"
+            keyPassword "eklxbzfy123"
+        }
+    }
+
     buildTypes {
+        debug {
+            signingConfig signingConfigs.debug
+        }
         release {
             minifyEnabled false
+            signingConfig signingConfigs.debug
         }
     }
 

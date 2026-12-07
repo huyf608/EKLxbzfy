@@ -175,11 +175,18 @@ public class ScreenTranslateService extends Service {
 		for (View v : covers) overlay.removeView(v);
 		covers.clear();
 
+		// 覆盖层在屏幕中的实际起点，用来把截图坐标换算成窗口坐标
+		int[] origin = new int[2];
+		overlay.getLocationOnScreen(origin);
+		float scaleX = overlay.getWidth() > 0 ? (float) width / overlay.getWidth() : 1f;
+		float scaleY = overlay.getHeight() > 0 ? (float) height / overlay.getHeight() : 1f;
+
 		for (Text.TextBlock block : text.getTextBlocks()) {
 			String raw = block.getText().trim();
 			if (raw.isEmpty()) continue;
+			if (!isMostlyEnglish(raw)) continue;      // 只处理英文，别把中文界面也翻一遍
 			android.graphics.Rect box = block.getBoundingBox();
-			if (box == null) continue;
+			if (box == null || box.width() < 8 || box.height() < 6) continue;
 
 			String zh = translate(raw);
 			if (zh == null || zh.isEmpty()) continue;
@@ -193,9 +200,10 @@ public class ScreenTranslateService extends Service {
 			tv.setMaxLines(4);
 
 			FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
-					Math.max(box.width(), dp(60)), FrameLayout.LayoutParams.WRAP_CONTENT);
-			lp.leftMargin = Math.max(0, box.left);
-			lp.topMargin = Math.max(0, box.top);
+					Math.min(Math.max((int) (box.width() / scaleX), dp(40)), width),
+					FrameLayout.LayoutParams.WRAP_CONTENT);
+			lp.leftMargin = Math.max(0, (int) (box.left / scaleX) - origin[0]);
+			lp.topMargin = Math.max(0, (int) (box.top / scaleY) - origin[1]);
 			overlay.addView(tv, lp);
 			covers.add(tv);
 		}
@@ -219,6 +227,21 @@ public class ScreenTranslateService extends Service {
 			if (++shown >= 8) break;
 		}
 		return shown == 0 ? null : sb.toString();
+	}
+
+	/** 判断文本块是否以英文为主（字母占比高、几乎不含 CJK） */
+	private static boolean isMostlyEnglish(String s) {
+		int letters = 0, cjk = 0, digits = 0, other = 0;
+		for (int i = 0; i < s.length(); i++) {
+			char c = s.charAt(i);
+			if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) letters++;
+			else if (c >= 0x4E00 && c <= 0x9FFF) cjk++;
+			else if (c >= '0' && c <= '9') digits++;
+			else other++;
+		}
+		if (letters < 3) return false;
+		if (cjk > 0) return false;
+		return letters * 2 >= other + digits;
 	}
 
 	private static String firstLine(String s) {
