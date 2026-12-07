@@ -100,6 +100,14 @@ public class ScreenTranslateService extends Service {
 		projection = mpm.getMediaProjection(code, data);
 		if (projection == null) return;
 
+		// Android 14+：必须先注册回调，否则 createVirtualDisplay 抛 IllegalStateException
+		projection.registerCallback(new MediaProjection.Callback() {
+			@Override
+			public void onStop() {
+				stopSelf();
+			}
+		}, handler);
+
 		DisplayMetrics dm = getResources().getDisplayMetrics();
 		width = dm.widthPixels;
 		height = dm.heightPixels;
