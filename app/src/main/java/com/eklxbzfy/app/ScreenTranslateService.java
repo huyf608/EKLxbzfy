@@ -1,0 +1,266 @@
+package com.eklxbzfy.app;
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.Service;
+import android.content.Context;
+import android.content.Intent;
+import android.graphics.Bitmap;
+import android.graphics.Color;
+import android.graphics.PixelFormat;
+import android.hardware.display.DisplayManager;
+import android.hardware.display.VirtualDisplay;
+import android.media.Image;
+import android.media.ImageReader;
+import android.media.projection.MediaProjection;
+import android.media.projection.MediaProjectionManager;
+import android.os.Build;
+import android.os.Handler;
+import android.os.HandlerThread;
+import android.os.IBinder;
+import android.util.DisplayMetrics;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.View;
+import android.view.WindowManager;
+import android.widget.FrameLayout;
+import android.widget.TextView;
+
+import com.google.mlkit.vision.common.InputImage;
+import com.google.mlkit.vision.text.Text;
+import com.google.mlkit.vision.text.TextRecognition;
+import com.google.mlkit.vision.text.TextRecognizer;
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions;
+
+import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * 屏幕翻译：MediaProjection 截屏 → ML Kit OCR → 离线词典 → 原位置悬浮覆盖中文
+ */
+public class ScreenTranslateService extends Service {
+
+	static final String EXTRA_DATA = "data";
+	static final String EXTRA_CODE = "code";
+
+	private MediaProjection projection;
+	private VirtualDisplay display;
+	private ImageReader reader;
+	private final HandlerThread thread = new HandlerThread("ocr");
+	private Handler handler;
+	private WindowManager wm;
+	private FrameLayout overlay;
+	private TextRecognizer recognizer;
+	private Dict dict;
+	private int width, height, density;
+	private long lastCapture;
+	private final List<View> covers = new ArrayList<View>();
+
+	@Override
+	public void onCreate() {
+		super.onCreate();
+		thread.start();
+		handler = new Handler(thread.getLooper());
+		wm = (WindowManager) getSystemService(WINDOW_SERVICE);
+		recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS);
+		dict = new Dict(this);
+		startForegroundNotice();
+	}
+
+	private void startForegroundNotice() {
+		String ch = "screen_translate";
+		if (Build.VERSION.SDK_INT >= 26) {
+			NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+			nm.createNotificationChannel(new NotificationChannel(ch, "屏幕翻译",
+					NotificationManager.IMPORTANCE_LOW));
+			Notification n = new Notification.Builder(this, ch)
+					.setContentTitle("屏幕翻译运行中")
+					.setContentText("点击悬浮层可停止")
+					.setSmallIcon(android.R.drawable.ic_menu_view)
+					.build();
+			startForeground(1, n);
+		}
+	}
+
+	@Override
+	public int onStartCommand(Intent intent, int flags, int startId) {
+		if (intent != null && intent.hasExtra(EXTRA_DATA)) {
+			int code = intent.getIntExtra(EXTRA_CODE, 0);
+			Intent data = intent.getParcelableExtra(EXTRA_DATA);
+			startProjection(code, data);
+		}
+		return START_STICKY;
+	}
+
+	private void startProjection(int code, Intent data) {
+		MediaProjectionManager mpm = (MediaProjectionManager) getSystemService(MEDIA_PROJECTION_SERVICE);
+		if (mpm == null || data == null) return;
+		projection = mpm.getMediaProjection(code, data);
+		if (projection == null) return;
+
+		DisplayMetrics dm = getResources().getDisplayMetrics();
+		width = dm.widthPixels;
+		height = dm.heightPixels;
+		density = dm.densityDpi;
+
+		reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2);
+		display = projection.createVirtualDisplay("screen", width, height, density,
+				DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader.getSurface(), null, handler);
+
+		reader.setOnImageAvailableListener(new ImageReader.OnImageAvailableListener() {
+			@Override
+			public void onImageAvailable(ImageReader r) {
+				Image img = r.acquireLatestImage();
+				if (img == null) return;
+				long now = System.currentTimeMillis();
+				if (now - lastCapture < 1200) {   // 节流，避免过热
+					img.close();
+					return;
+				}
+				lastCapture = now;
+				Bitmap bmp = toBitmap(img);
+				img.close();
+				if (bmp != null) recognize(bmp);
+			}
+		}, handler);
+
+		showOverlay();
+	}
+
+	private Bitmap toBitmap(Image img) {
+		try {
+			Image.Plane plane = img.getPlanes()[0];
+			ByteBuffer buf = plane.getBuffer();
+			int pixelStride = plane.getPixelStride();
+			int rowStride = plane.getRowStride();
+			int rowPadding = rowStride - pixelStride * width;
+			Bitmap bmp = Bitmap.createBitmap(width + rowPadding / pixelStride, height,
+					Bitmap.Config.ARGB_8888);
+			bmp.copyPixelsFromBuffer(buf);
+			return Bitmap.createBitmap(bmp, 0, 0, width, height);
+		} catch (Throwable t) {
+			return null;
+		}
+	}
+
+	private void recognize(Bitmap bmp) {
+		InputImage image = InputImage.fromBitmap(bmp, 0);
+		recognizer.process(image)
+				.addOnSuccessListener(new com.google.android.gms.tasks.OnSuccessListener<Text>() {
+					@Override
+					public void onSuccess(Text text) {
+						render(text, bmp);
+					}
+				})
+				.addOnFailureListener(new com.google.android.gms.tasks.OnFailureListener() {
+					@Override
+					public void onFailure(Exception e) {
+					}
+				});
+	}
+
+	private void render(Text text, Bitmap bmp) {
+		if (overlay == null) return;
+		for (View v : covers) overlay.removeView(v);
+		covers.clear();
+
+		for (Text.TextBlock block : text.getTextBlocks()) {
+			String raw = block.getText().trim();
+			if (raw.isEmpty()) continue;
+			android.graphics.Rect box = block.getBoundingBox();
+			if (box == null) continue;
+
+			String zh = translate(raw);
+			if (zh == null || zh.isEmpty()) continue;
+
+			TextView tv = new TextView(this);
+			tv.setText(zh);
+			tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, Math.max(10, Math.min(18, box.height() / density * 0.9f)));
+			tv.setTextColor(Color.WHITE);
+			tv.setBackgroundColor(0xD9000000);
+			tv.setPadding(6, 2, 6, 2);
+			tv.setMaxLines(4);
+
+			FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+					Math.max(box.width(), dp(60)), FrameLayout.LayoutParams.WRAP_CONTENT);
+			lp.leftMargin = Math.max(0, box.left);
+			lp.topMargin = Math.max(0, box.top);
+			overlay.addView(tv, lp);
+			covers.add(tv);
+		}
+	}
+
+	private String translate(String text) {
+		String t = text.trim();
+		if (t.isEmpty()) return null;
+		if (t.indexOf(' ') < 0) {
+			Dict.Entry e = dict.lookup(t);
+			return e == null ? null : firstLine(e.translation);
+		}
+		StringBuilder sb = new StringBuilder();
+		int shown = 0;
+		for (String w : t.split("[\\s,.;:!?\"()]+")) {
+			if (w.isEmpty()) continue;
+			Dict.Entry e = dict.lookup(w);
+			if (e == null) continue;
+			if (shown > 0) sb.append(' ');
+			sb.append(firstLine(e.translation));
+			if (++shown >= 8) break;
+		}
+		return shown == 0 ? null : sb.toString();
+	}
+
+	private static String firstLine(String s) {
+		if (s == null) return "";
+		int i = s.indexOf('\n');
+		String r = i < 0 ? s : s.substring(0, i);
+		return r.length() > 40 ? r.substring(0, 40) + "…" : r;
+	}
+
+	private void showOverlay() {
+		if (overlay != null) return;
+		overlay = new FrameLayout(this);
+		overlay.setBackgroundColor(Color.TRANSPARENT);
+		overlay.setOnClickListener(new View.OnClickListener() {
+			@Override
+			public void onClick(View v) {
+				stopSelf();
+			}
+		});
+
+		WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
+				WindowManager.LayoutParams.MATCH_PARENT,
+				WindowManager.LayoutParams.MATCH_PARENT,
+				Build.VERSION.SDK_INT >= 26
+						? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+						: WindowManager.LayoutParams.TYPE_PHONE,
+				WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+						| WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+						| WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+				PixelFormat.TRANSLUCENT);
+		lp.gravity = Gravity.TOP | Gravity.START;
+		wm.addView(overlay, lp);
+	}
+
+	private int dp(int v) {
+		return (int) (v * getResources().getDisplayMetrics().density);
+	}
+
+	@Override
+	public void onDestroy() {
+		super.onDestroy();
+		try { if (overlay != null && wm != null) wm.removeView(overlay); } catch (Throwable ignored) { }
+		try { if (display != null) display.release(); } catch (Throwable ignored) { }
+		try { if (reader != null) reader.close(); } catch (Throwable ignored) { }
+		try { if (projection != null) projection.stop(); } catch (Throwable ignored) { }
+		try { if (dict != null) dict.close(); } catch (Throwable ignored) { }
+		thread.quitSafely();
+	}
+
+	@Override
+	public IBinder onBind(Intent intent) {
+		return null;
+	}
+}
