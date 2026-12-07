@@ -56,6 +56,7 @@ public class ScreenTranslateService extends Service {
 	private Dict dict;
 	private int width, height, density;
 	private long lastCapture;
+	private volatile boolean requested;   // 只有点击悬浮球才抓帧
 	private final List<View> covers = new ArrayList<View>();
 
 	@Override
@@ -124,12 +125,11 @@ public class ScreenTranslateService extends Service {
 			public void onImageAvailable(ImageReader r) {
 				Image img = r.acquireLatestImage();
 				if (img == null) return;
-				long now = System.currentTimeMillis();
-				if (now - lastCapture < 1200) {   // 节流，避免过热
+				if (!requested) {                 // 用户没点「译」，不抓
 					img.close();
 					return;
 				}
-				lastCapture = now;
+				requested = false;
 				Bitmap bmp = toBitmap(img);
 				img.close();
 				if (bmp != null) recognize(bmp);
@@ -406,23 +406,14 @@ public class ScreenTranslateService extends Service {
 		} catch (Throwable ignored) { }
 	}
 
-	/** 立即抓一帧并翻译 */
+	/** 点击「译」：先清掉上一次的覆盖，再抓一帧翻译 */
 	private void captureOnce() {
 		try {
-			if (reader != null) {
-				final ImageReader r = reader;
-				handler.post(new Runnable() {
-					@Override
-					public void run() {
-						lastCapture = 0;   // 解除节流
-					}
-				});
-			}
-			// 主动触发一次：清空旧覆盖，等待下一帧
 			if (overlay != null) {
 				for (View v : covers) overlay.removeView(v);
 				covers.clear();
 			}
+			requested = true;
 		} catch (Throwable ignored) { }
 	}
 
