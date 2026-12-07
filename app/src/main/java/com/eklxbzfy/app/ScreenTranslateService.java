@@ -65,6 +65,7 @@ public class ScreenTranslateService extends Service {
 		handler = new Handler(thread.getLooper());
 		wm = (WindowManager) getSystemService(WINDOW_SERVICE);
 		recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS);
+		initTranslator();
 		dict = new Dict(this);
 		startForegroundNotice();
 	}
@@ -180,37 +181,76 @@ public class ScreenTranslateService extends Service {
 		float scaleX = overlay.getWidth() > 0 ? (float) width / overlay.getWidth() : 1f;
 		float scaleY = overlay.getHeight() > 0 ? (float) height / overlay.getHeight() : 1f;
 
-		// 单词级覆盖：位置最准，也避免整块释义堆砌
+		final int ox = origin[0];
+		final int oy = origin[1];
+
+		// 按「行」翻译：整行英文 → 通顺中文，覆盖整行区域
 		for (Text.TextBlock block : text.getTextBlocks()) {
-			for (Text.Line line : block.getLines()) {
-				for (Text.Element el : line.getElements()) {
-					String raw = el.getText().trim();
-					if (raw.isEmpty() || !isMostlyEnglish(raw)) continue;
-					android.graphics.Rect box = el.getBoundingBox();
-					if (box == null || box.width() < 6 || box.height() < 5) continue;
+			for (final Text.Line line : block.getLines()) {
+				final String raw = line.getText().trim();
+				if (raw.isEmpty() || !isMostlyEnglish(raw)) continue;
+				final android.graphics.Rect box = line.getBoundingBox();
+				if (box == null || box.height() < 6) continue;
 
-					String zh = lookupWord(raw);
-					if (zh == null || zh.isEmpty()) continue;
-
-					TextView tv = new TextView(this);
-					tv.setText(zh);
-					float size = box.height() / density * 0.95f;
-					tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, Math.max(8f, Math.min(13f, size)));
-					tv.setTextColor(Color.WHITE);
-					tv.setBackgroundColor(0xD9000000);
-					tv.setPadding(3, 0, 3, 0);
-					tv.setMaxLines(2);
-					tv.setEllipsize(android.text.TextUtils.TruncateAt.END);
-
-					FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
-							Math.min(Math.max((int) (box.width() / scaleX), dp(24)), width),
-							FrameLayout.LayoutParams.WRAP_CONTENT);
-					lp.leftMargin = Math.max(0, (int) (box.left / scaleX) - origin[0]);
-					lp.topMargin = Math.max(0, (int) (box.top / scaleY) - origin[1]);
-					overlay.addView(tv, lp);
-					covers.add(tv);
+				String cached = cache.get(raw);
+				if (cached != null) {
+					addCover(cached, box, ox, oy);
+					continue;
 				}
+
+				if (translator == null) continue;
+				translator.translate(raw)
+						.addOnSuccessListener(new com.google.android.gms.tasks.OnSuccessListener<String>() {
+							@Override
+							public void onSuccess(String zh) {
+								if (zh == null || zh.trim().isEmpty()) return;
+								cache.put(raw, zh);
+								addCover(zh, box, ox, oy);
+							}
+						});
 			}
+		}
+	}
+
+	private void addCover(String zh, android.graphics.Rect box, int ox, int oy) {
+		if (overlay == null) return;
+		TextView tv = new TextView(this);
+		tv.setText(zh);
+		float size = box.height() / density * 0.42f;
+		tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, Math.max(9f, Math.min(16f, size)));
+		tv.setTextColor(Color.WHITE);
+		tv.setBackgroundColor(0xF2000000);
+		tv.setPadding(6, 2, 6, 2);
+		tv.setMaxLines(3);
+
+		FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+				Math.min(Math.max((int) (box.width() * 1.15f), dp(60)), width),
+				FrameLayout.LayoutParams.WRAP_CONTENT);
+		lp.leftMargin = Math.max(0, box.left - ox);
+		lp.topMargin = Math.max(0, box.top - oy);
+		overlay.addView(tv, lp);
+		covers.add(tv);
+	}
+
+	private com.google.mlkit.nl.translate.Translator translator;
+	private final java.util.Map<String, String> cache =
+			new java.util.HashMap<String, String>();
+
+	private void initTranslator() {
+		try {
+			com.google.mlkit.nl.translate.TranslatorOptions opts =
+					new com.google.mlkit.nl.translate.TranslatorOptions.Builder()
+							.setSourceLanguage(com.google.mlkit.nl.translate.TranslateLanguage.ENGLISH)
+							.setTargetLanguage(com.google.mlkit.nl.translate.TranslateLanguage.CHINESE)
+							.build();
+			translator = com.google.mlkit.nl.translate.Translation.getClient(opts);
+			translator.downloadModelIfNeeded()
+					.addOnFailureListener(new com.google.android.gms.tasks.OnFailureListener() {
+						@Override
+						public void onFailure(Exception e) {
+						}
+					});
+		} catch (Throwable ignored) {
 		}
 	}
 
