@@ -175,38 +175,63 @@ public class ScreenTranslateService extends Service {
 		for (View v : covers) overlay.removeView(v);
 		covers.clear();
 
-		// 覆盖层在屏幕中的实际起点，用来把截图坐标换算成窗口坐标
 		int[] origin = new int[2];
 		overlay.getLocationOnScreen(origin);
 		float scaleX = overlay.getWidth() > 0 ? (float) width / overlay.getWidth() : 1f;
 		float scaleY = overlay.getHeight() > 0 ? (float) height / overlay.getHeight() : 1f;
 
+		// 单词级覆盖：位置最准，也避免整块释义堆砌
 		for (Text.TextBlock block : text.getTextBlocks()) {
-			String raw = block.getText().trim();
-			if (raw.isEmpty()) continue;
-			if (!isMostlyEnglish(raw)) continue;      // 只处理英文，别把中文界面也翻一遍
-			android.graphics.Rect box = block.getBoundingBox();
-			if (box == null || box.width() < 8 || box.height() < 6) continue;
+			for (Text.Line line : block.getLines()) {
+				for (Text.Element el : line.getElements()) {
+					String raw = el.getText().trim();
+					if (raw.isEmpty() || !isMostlyEnglish(raw)) continue;
+					android.graphics.Rect box = el.getBoundingBox();
+					if (box == null || box.width() < 6 || box.height() < 5) continue;
 
-			String zh = translate(raw);
-			if (zh == null || zh.isEmpty()) continue;
+					String zh = lookupWord(raw);
+					if (zh == null || zh.isEmpty()) continue;
 
-			TextView tv = new TextView(this);
-			tv.setText(zh);
-			tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, Math.max(10, Math.min(18, box.height() / density * 0.9f)));
-			tv.setTextColor(Color.WHITE);
-			tv.setBackgroundColor(0xD9000000);
-			tv.setPadding(6, 2, 6, 2);
-			tv.setMaxLines(4);
+					TextView tv = new TextView(this);
+					tv.setText(zh);
+					float size = box.height() / density * 0.95f;
+					tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, Math.max(8f, Math.min(13f, size)));
+					tv.setTextColor(Color.WHITE);
+					tv.setBackgroundColor(0xD9000000);
+					tv.setPadding(3, 0, 3, 0);
+					tv.setMaxLines(2);
+					tv.setEllipsize(android.text.TextUtils.TruncateAt.END);
 
-			FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
-					Math.min(Math.max((int) (box.width() / scaleX), dp(40)), width),
-					FrameLayout.LayoutParams.WRAP_CONTENT);
-			lp.leftMargin = Math.max(0, (int) (box.left / scaleX) - origin[0]);
-			lp.topMargin = Math.max(0, (int) (box.top / scaleY) - origin[1]);
-			overlay.addView(tv, lp);
-			covers.add(tv);
+					FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+							Math.min(Math.max((int) (box.width() / scaleX), dp(24)), width),
+							FrameLayout.LayoutParams.WRAP_CONTENT);
+					lp.leftMargin = Math.max(0, (int) (box.left / scaleX) - origin[0]);
+					lp.topMargin = Math.max(0, (int) (box.top / scaleY) - origin[1]);
+					overlay.addView(tv, lp);
+					covers.add(tv);
+				}
+			}
 		}
+	}
+
+	/** 单词翻译：取词典第一条释义里最靠前的一段 */
+	private String lookupWord(String word) {
+		String w = word.replaceAll("[^A-Za-z'-]", "");
+		if (w.length() < 2) return null;
+		Dict.Entry e = dict.lookup(w);
+		if (e == null) return null;
+		String t = e.translation;
+		if (t == null || t.isEmpty()) return null;
+		t = t.replace("\\n", "\n").replace("\n", "\n");
+		String[] parts = t.split("[\n;；]");
+		for (String part : parts) {
+			String p2 = part.trim();
+			if (p2.isEmpty()) continue;
+			// 去掉词性前缀，只留中文
+			p2 = p2.replaceAll("^(n|v|vt|vi|a|ad|adv|prep|conj|pron|num|art|int|interj|aux|abbr)\\.\\s*", "");
+			if (p2.length() > 0) return p2.length() > 10 ? p2.substring(0, 10) + "…" : p2;
+		}
+		return null;
 	}
 
 	private String translate(String text) {
