@@ -255,12 +255,9 @@ public class ScreenTranslateService extends Service {
 		if (overlay != null) return;
 		overlay = new FrameLayout(this);
 		overlay.setBackgroundColor(Color.TRANSPARENT);
-		overlay.setOnClickListener(new View.OnClickListener() {
-			@Override
-			public void onClick(View v) {
-				stopSelf();
-			}
-		});
+
+		// 悬浮球：点击立即翻译一次，拖动可移动，长按结束翻译
+		showBall();
 
 		WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
 				WindowManager.LayoutParams.MATCH_PARENT,
@@ -269,11 +266,99 @@ public class ScreenTranslateService extends Service {
 						? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
 						: WindowManager.LayoutParams.TYPE_PHONE,
 				WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-						| WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+						| WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
 						| WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
 				PixelFormat.TRANSLUCENT);
 		lp.gravity = Gravity.TOP | Gravity.START;
 		wm.addView(overlay, lp);
+	}
+
+	private View ball;
+
+	private void showBall() {
+		if (ball != null) return;
+		final TextView b = new TextView(this);
+		b.setText("译");
+		b.setTextColor(Color.WHITE);
+		b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+		b.setGravity(Gravity.CENTER);
+		b.setBackgroundColor(0xE6409EFF);
+		b.setAlpha(0.85f);
+
+		final WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
+				dp(52), dp(52),
+				Build.VERSION.SDK_INT >= 26
+						? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+						: WindowManager.LayoutParams.TYPE_PHONE,
+				WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+						| WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+				PixelFormat.TRANSLUCENT);
+		lp.gravity = Gravity.TOP | Gravity.START;
+		lp.x = getResources().getDisplayMetrics().widthPixels - dp(72);
+		lp.y = getResources().getDisplayMetrics().heightPixels / 2;
+
+		b.setOnTouchListener(new View.OnTouchListener() {
+			private int startX, startY;
+			private float downX, downY;
+			private boolean moved;
+
+			@Override
+			public boolean onTouch(View v, android.view.MotionEvent e) {
+				switch (e.getActionMasked()) {
+					case android.view.MotionEvent.ACTION_DOWN:
+						startX = lp.x;
+						startY = lp.y;
+						downX = e.getRawX();
+						downY = e.getRawY();
+						moved = false;
+						return true;
+					case android.view.MotionEvent.ACTION_MOVE:
+						int dx = (int) (e.getRawX() - downX);
+						int dy = (int) (e.getRawY() - downY);
+						if (Math.abs(dx) > dp(6) || Math.abs(dy) > dp(6)) moved = true;
+						lp.x = startX + dx;
+						lp.y = startY + dy;
+						try { wm.updateViewLayout(b, lp); } catch (Throwable ignored) { }
+						return true;
+					case android.view.MotionEvent.ACTION_UP:
+						if (!moved) captureOnce();
+						return true;
+				}
+				return false;
+			}
+		});
+		b.setOnLongClickListener(new View.OnLongClickListener() {
+			@Override
+			public boolean onLongClick(View v) {
+				stopSelf();
+				return true;
+			}
+		});
+
+		try {
+			wm.addView(b, lp);
+			ball = b;
+		} catch (Throwable ignored) { }
+	}
+
+	/** 立即抓一帧并翻译 */
+	private void captureOnce() {
+		try {
+			if (reader != null) {
+				final ImageReader r = reader;
+				handler.post(new Runnable() {
+					@Override
+					public void run() {
+						lastCapture = 0;   // 解除节流
+					}
+				});
+			}
+			// 主动触发一次：清空旧覆盖，等待下一帧
+			if (overlay != null) {
+				for (View v : covers) overlay.removeView(v);
+				covers.clear();
+			}
+		} catch (Throwable ignored) { }
 	}
 
 	private int dp(int v) {
@@ -283,6 +368,7 @@ public class ScreenTranslateService extends Service {
 	@Override
 	public void onDestroy() {
 		super.onDestroy();
+		try { if (ball != null && wm != null) wm.removeView(ball); } catch (Throwable ignored) { }
 		try { if (overlay != null && wm != null) wm.removeView(overlay); } catch (Throwable ignored) { }
 		try { if (display != null) display.release(); } catch (Throwable ignored) { }
 		try { if (reader != null) reader.close(); } catch (Throwable ignored) { }
