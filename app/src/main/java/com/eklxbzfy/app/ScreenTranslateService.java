@@ -56,6 +56,7 @@ public class ScreenTranslateService extends Service {
 	private Dict dict;
 	private int width, height, density;
 	private long lastCapture;
+	private volatile boolean requested;   // 只有点击悬浮球才抓帧
 	private final List<View> covers = new ArrayList<View>();
 
 	@Override
@@ -65,6 +66,12 @@ public class ScreenTranslateService extends Service {
 		handler = new Handler(thread.getLooper());
 		wm = (WindowManager) getSystemService(WINDOW_SERVICE);
 		recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS);
+		recognizerJa = TextRecognition.getClient(
+				com.google.mlkit.vision.text.japanese.JapaneseTextRecognizerOptions.Builder().build());
+		preloadModels();
+		initTranslator();
+		initJaTranslator();
+		initLanguageId();
 		dict = new Dict(this);
 		startForegroundNotice();
 	}
@@ -109,11 +116,35 @@ public class ScreenTranslateService extends Service {
 			}
 		}, handler);
 
-		DisplayMetrics dm = getResources().getDisplayMetrics();
-		width = dm.widthPixels;
-		height = dm.heightPixels;
-		density = dm.densityDpi;
+		updateSize();
+		createDisplay();
 
+		showOverlay();
+	}
+
+	/** 按当前屏幕实际尺寸（含横竖屏）刷新 width/height */
+	private void updateSize() {
+		try {
+			android.util.DisplayMetrics dm = new android.util.DisplayMetrics();
+			android.view.Display d = wm.getDefaultDisplay();
+			d.getRealMetrics(dm);
+			width = dm.widthPixels;
+			height = dm.heightPixels;
+			density = dm.densityDpi;
+		} catch (Throwable t) {
+			DisplayMetrics dm = getResources().getDisplayMetrics();
+			width = dm.widthPixels;
+			height = dm.heightPixels;
+			density = dm.densityDpi;
+		}
+	}
+
+	private int displayW, displayH;
+
+	private void createDisplay() {
+		releaseDisplay();
+		displayW = width;
+		displayH = height;
 		reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2);
 		display = projection.createVirtualDisplay("screen", width, height, density,
 				DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader.getSurface(), null, handler);
@@ -123,19 +154,23 @@ public class ScreenTranslateService extends Service {
 			public void onImageAvailable(ImageReader r) {
 				Image img = r.acquireLatestImage();
 				if (img == null) return;
-				long now = System.currentTimeMillis();
-				if (now - lastCapture < 1200) {   // 节流，避免过热
+				if (!requested) {                 // 用户没点「译」，不抓
 					img.close();
 					return;
 				}
-				lastCapture = now;
+				requested = false;
 				Bitmap bmp = toBitmap(img);
 				img.close();
 				if (bmp != null) recognize(bmp);
 			}
 		}, handler);
+	}
 
-		showOverlay();
+	private void releaseDisplay() {
+		try { if (display != null) display.release(); } catch (Throwable ignored) { }
+		try { if (reader != null) reader.close(); } catch (Throwable ignored) { }
+		display = null;
+		reader = null;
 	}
 
 	private Bitmap toBitmap(Image img) {
@@ -154,13 +189,29 @@ public class ScreenTranslateService extends Service {
 		}
 	}
 
-	private void recognize(Bitmap bmp) {
+	/** 放大 2 倍再识别，小字号识别率提升明显 */
+	private Bitmap preprocess(Bitmap src) {
+		try {
+			int w = src.getWidth(), h = src.getHeight();
+			float scale = 2f;
+			float maxSide = Math.max(w, h) * scale;
+			if (maxSide > 2600f) scale = 2600f / Math.max(w, h);
+			if (scale < 1.2f) return src;
+			ocrScale = scale;
+			return Bitmap.createScaledBitmap(src, (int) (w * scale), (int) (h * scale), true);
+		} catch (Throwable t) {
+			return src;
+		}
+	}
+
+	private void recognize(Bitmap raw) {
+		final Bitmap bmp = preprocess(raw);
 		InputImage image = InputImage.fromBitmap(bmp, 0);
 		recognizer.process(image)
 				.addOnSuccessListener(new com.google.android.gms.tasks.OnSuccessListener<Text>() {
 					@Override
-					public void onSuccess(Text text) {
-						render(text, bmp);
+					public void onSuccess(Text latin) {
+						recognizeJapanese(bmp, latin);
 					}
 				})
 				.addOnFailureListener(new com.google.android.gms.tasks.OnFailureListener() {
@@ -170,43 +221,290 @@ public class ScreenTranslateService extends Service {
 				});
 	}
 
-	private void render(Text text, Bitmap bmp) {
+	private void recognizeJapanese(final Bitmap bmp, final Text latin) {
+		if (recognizerJa == null) {
+			render(latin, null, bmp, 0);
+			return;
+		}
+		recognizerJa.process(InputImage.fromBitmap(bmp, 0))
+				.addOnSuccessListener(new com.google.android.gms.tasks.OnSuccessListener<Text>() {
+					@Override
+					public void onSuccess(Text ja0) {
+						android.util.Log.d("EKLX", "latin=" + countLines(latin) + " ja=" + countLines(ja0));
+						if (countLines(ja0) >= 2) {
+							render(latin, ja0, bmp, 0);
+						} else {
+							tryRotated(bmp, latin, ja0, 90);
+						}
+					}
+				})
+				.addOnFailureListener(new com.google.android.gms.tasks.OnFailureListener() {
+					@Override
+					public void onFailure(Exception e) {
+						render(latin, null, bmp, 0);
+					}
+				});
+	}
+
+	/** 竖排日文：把画面转 90° / 270° 再识别一次，取识别行数最多的结果 */
+	private void tryRotated(final Bitmap bmp, final Text latin, final Text best, final int deg) {
+		final Bitmap rot = rotateBitmap(bmp, deg);
+		recognizerJa.process(InputImage.fromBitmap(rot, 0))
+				.addOnSuccessListener(new com.google.android.gms.tasks.OnSuccessListener<Text>() {
+					@Override
+					public void onSuccess(Text ja) {
+						int n0 = countLines(best), n1 = countLines(ja);
+						android.util.Log.d("EKLX", "rotate " + deg + " -> " + n1 + " lines");
+						if (n1 > n0) {
+							render(latin, ja, bmp, deg);
+						} else if (deg == 90 && n0 < 2) {
+							tryRotated(bmp, latin, best, 270);
+						} else {
+							render(latin, best, bmp, 0);
+						}
+					}
+				})
+				.addOnFailureListener(new com.google.android.gms.tasks.OnFailureListener() {
+					@Override
+					public void onFailure(Exception e) {
+						render(latin, best, bmp, 0);
+					}
+				});
+	}
+
+	private static int countLines(Text t) {
+		if (t == null) return 0;
+		int n = 0;
+		for (Text.TextBlock b : t.getTextBlocks()) n += b.getLines().size();
+		return n;
+	}
+
+	private static Bitmap rotateBitmap(Bitmap src, int deg) {
+		try {
+			android.graphics.Matrix m = new android.graphics.Matrix();
+			m.postRotate(deg);
+			return Bitmap.createBitmap(src, 0, 0, src.getWidth(), src.getHeight(), m, true);
+		} catch (Throwable t) {
+			return src;
+		}
+	}
+
+	/** 旋转图里的框映射回原图坐标 */
+	private static android.graphics.Rect unrotate(android.graphics.Rect r, int deg, int srcW, int srcH) {
+		if (deg == 0) return r;
+		if (deg == 90) {   // 顺时针 90：原(x,y) -> 旋转(H-1-y, x)
+			return new android.graphics.Rect(r.top, srcH - 1 - r.right, r.bottom, srcH - 1 - r.left);
+		}
+		if (deg == 270) {  // 逆时针 90：原(x,y) -> 旋转(y, W-1-x)
+			return new android.graphics.Rect(srcW - 1 - r.bottom, r.left, srcW - 1 - r.top, r.right);
+		}
+		return r;
+	}
+
+	private void render(Text latin, Text ja, Bitmap bmp, int jaRotate) {
 		if (overlay == null) return;
 		for (View v : covers) overlay.removeView(v);
 		covers.clear();
 
-		// 覆盖层在屏幕中的实际起点，用来把截图坐标换算成窗口坐标
 		int[] origin = new int[2];
 		overlay.getLocationOnScreen(origin);
-		float scaleX = overlay.getWidth() > 0 ? (float) width / overlay.getWidth() : 1f;
-		float scaleY = overlay.getHeight() > 0 ? (float) height / overlay.getHeight() : 1f;
+		final int ox = origin[0];
+		final int oy = origin[1];
+		final float sc = ocrScale > 0 ? ocrScale : 1f;
 
-		for (Text.TextBlock block : text.getTextBlocks()) {
-			String raw = block.getText().trim();
-			if (raw.isEmpty()) continue;
-			if (!isMostlyEnglish(raw)) continue;      // 只处理英文，别把中文界面也翻一遍
-			android.graphics.Rect box = block.getBoundingBox();
-			if (box == null || box.width() < 8 || box.height() < 6) continue;
+		java.util.Set<String> done = new java.util.HashSet<String>();
+		for (Text src : new Text[]{latin, ja}) {
+		if (src == null) continue;
+		for (Text.TextBlock block : src.getTextBlocks()) {
+			for (final Text.Line line : block.getLines()) {
+				final String raw = line.getText().trim();
+				if (raw.isEmpty()) continue;
+				if (!done.add(raw)) continue;        // 两个识别器去重
+				final int lang = detectLang(raw, src == ja);   // 1=英 2=日 0=其他
+				android.util.Log.d("EKLX", "line[" + (src == ja ? "ja" : "latin") + "] lang=" + lang + " : " + raw);
+				if (lang == 0) continue;
 
-			String zh = translate(raw);
-			if (zh == null || zh.isEmpty()) continue;
+				android.graphics.Rect box = line.getBoundingBox();
+				if (box == null || box.height() < 5) continue;
+				if (src == ja && jaRotate != 0) {
+					box = unrotate(box, jaRotate, bmp.getWidth(), bmp.getHeight());
+					if (box.width() <= 0 || box.height() <= 0) continue;
+				}
 
-			TextView tv = new TextView(this);
-			tv.setText(zh);
-			tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, Math.max(10, Math.min(18, box.height() / density * 0.9f)));
-			tv.setTextColor(Color.WHITE);
-			tv.setBackgroundColor(0xD9000000);
-			tv.setPadding(6, 2, 6, 2);
-			tv.setMaxLines(4);
+				String cached = cache.get(raw);
+				if (cached != null) {
+					addCover(cached, box, ox, oy, sc);
+					continue;
+				}
 
-			FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
-					Math.min(Math.max((int) (box.width() / scaleX), dp(40)), width),
-					FrameLayout.LayoutParams.WRAP_CONTENT);
-			lp.leftMargin = Math.max(0, (int) (box.left / scaleX) - origin[0]);
-			lp.topMargin = Math.max(0, (int) (box.top / scaleY) - origin[1]);
-			overlay.addView(tv, lp);
-			covers.add(tv);
+				com.google.mlkit.nl.translate.Translator tr = lang == 2 ? jaTranslator : translator;
+				if (tr == null) continue;
+				tr.translate(raw)
+						.addOnSuccessListener(new com.google.android.gms.tasks.OnSuccessListener<String>() {
+							@Override
+							public void onSuccess(String zh) {
+								if (zh == null) return;
+								String clean = clean(zh);
+								if (clean.isEmpty()) return;
+								cache.put(raw, clean);
+								addCover(clean, box, ox, oy, sc);
+							}
+						});
+			}
 		}
+		}
+	}
+
+	/** 1=英文 2=日文 0=其它（中文/符号/代码） */
+	private static int detectLang(String s, boolean fromJapaneseRecognizer) {
+		int latin = 0, kana = 0, cjk = 0, other = 0;
+		for (int i = 0; i < s.length(); i++) {
+			char c = s.charAt(i);
+			if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) latin++;
+			else if (c >= 0x3040 && c <= 0x30FF) kana++;
+			else if (c >= 0x4E00 && c <= 0x9FFF) cjk++;
+			else other++;
+		}
+		if (kana >= 1) return 2;                 // 有假名 → 日文
+		if (latin >= 3 && cjk == 0) return 1;    // 纯英文
+		// 日文识别器给出的纯汉字行（如「設定」「開始」）也按日文处理
+		if (fromJapaneseRecognizer && cjk > 0) return 2;
+		return 0;
+	}
+
+	/** 清理译文：去多余空格、统一标点 */
+	private static String clean(String s) {
+		String t = s == null ? "" : s.trim();
+		t = t.replaceAll("[ \t]{2,}", " ");
+		t = t.replace(" ,", "，").replace(" .", "。");
+		return t;
+	}
+
+	private void addCover(String zh, android.graphics.Rect box, int ox, int oy, float sc) {
+		if (overlay == null) return;
+		TextView tv = new TextView(this);
+		tv.setText(zh);
+		float size = (box.height() / sc) / density * 0.42f;
+		tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, Math.max(9f, Math.min(16f, size)));
+		tv.setTextColor(Color.WHITE);
+		tv.setBackgroundColor(0xF2000000);
+		tv.setPadding(6, 2, 6, 2);
+		tv.setMaxLines(3);
+
+		FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+				Math.min(Math.max((int) (box.width() / sc * 1.15f), dp(60)), width),
+				FrameLayout.LayoutParams.WRAP_CONTENT);
+		lp.leftMargin = Math.max(0, (int) (box.left / sc) - ox);
+		lp.topMargin = Math.max(0, (int) (box.top / sc) - oy);
+		overlay.addView(tv, lp);
+		covers.add(tv);
+	}
+
+	private com.google.mlkit.nl.translate.Translator translator;   // en→zh
+	private com.google.mlkit.nl.translate.Translator jaTranslator; // ja→zh
+	private TextRecognizer recognizerJa;
+	private float ocrScale = 1f;
+	private com.google.mlkit.nl.langid.LanguageIdentifier langId;
+	private final java.util.Map<String, String> cache =
+			new java.util.HashMap<String, String>();
+
+	/** 首次启动把 assets 里内置的翻译模型复制到 ML Kit 的模型目录 */
+	private void preloadModels() {
+		try {
+			final File target = new File(getNoBackupFilesDir(),
+					"com.google.mlkit.translate.models");
+			if (target.exists()) {
+				String[] has = target.list();
+				if (has != null && has.length > 0) return;   // 已经装过
+			}
+			target.mkdirs();
+			new Thread(new Runnable() {
+				@Override
+				public void run() {
+					try {
+						copyAssetDir("mlmodels", target);
+					} catch (Throwable ignored) { }
+				}
+			}).start();
+		} catch (Throwable ignored) { }
+	}
+
+	private void copyAssetDir(String assetPath, File dest) throws Exception {
+		String[] children = getAssets().list(assetPath);
+		if (children == null || children.length == 0) {
+			// 是文件
+			dest.getParentFile().mkdirs();
+			InputStream in = getAssets().open(assetPath);
+			FileOutputStream out = new FileOutputStream(dest);
+			byte[] buf = new byte[1 << 16];
+			int n;
+			while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+			out.close();
+			in.close();
+			return;
+		}
+		dest.mkdirs();
+		for (String c : children) {
+			copyAssetDir(assetPath + "/" + c, new File(dest, c));
+		}
+	}
+
+	private void initLanguageId() {
+		try {
+			langId = com.google.mlkit.nl.languageid.LanguageIdentification.getClient();
+		} catch (Throwable ignored) {
+		}
+	}
+
+	private void initJaTranslator() {
+		try {
+			com.google.mlkit.nl.translate.TranslatorOptions opts =
+					new com.google.mlkit.nl.translate.TranslatorOptions.Builder()
+							.setSourceLanguage(com.google.mlkit.nl.translate.TranslateLanguage.JAPANESE)
+							.setTargetLanguage(com.google.mlkit.nl.translate.TranslateLanguage.CHINESE)
+							.build();
+			jaTranslator = com.google.mlkit.nl.translate.Translation.getClient(opts);
+			jaTranslator.downloadModelIfNeeded();
+		} catch (Throwable ignored) {
+		}
+	}
+
+	private void initTranslator() {
+		try {
+			com.google.mlkit.nl.translate.TranslatorOptions opts =
+					new com.google.mlkit.nl.translate.TranslatorOptions.Builder()
+							.setSourceLanguage(com.google.mlkit.nl.translate.TranslateLanguage.ENGLISH)
+							.setTargetLanguage(com.google.mlkit.nl.translate.TranslateLanguage.CHINESE)
+							.build();
+			translator = com.google.mlkit.nl.translate.Translation.getClient(opts);
+			translator.downloadModelIfNeeded()
+					.addOnFailureListener(new com.google.android.gms.tasks.OnFailureListener() {
+						@Override
+						public void onFailure(Exception e) {
+						}
+					});
+		} catch (Throwable ignored) {
+		}
+	}
+
+	/** 单词翻译：取词典第一条释义里最靠前的一段 */
+	private String lookupWord(String word) {
+		String w = word.replaceAll("[^A-Za-z'-]", "");
+		if (w.length() < 2) return null;
+		Dict.Entry e = dict.lookup(w);
+		if (e == null) return null;
+		String t = e.translation;
+		if (t == null || t.isEmpty()) return null;
+		t = t.replace("\\n", "\n").replace("\n", "\n");
+		String[] parts = t.split("[\n;；]");
+		for (String part : parts) {
+			String p2 = part.trim();
+			if (p2.isEmpty()) continue;
+			// 去掉词性前缀，只留中文
+			p2 = p2.replaceAll("^(n|v|vt|vi|a|ad|adv|prep|conj|pron|num|art|int|interj|aux|abbr)\\.\\s*", "");
+			if (p2.length() > 0) return p2.length() > 10 ? p2.substring(0, 10) + "…" : p2;
+		}
+		return null;
 	}
 
 	private String translate(String text) {
@@ -341,23 +639,17 @@ public class ScreenTranslateService extends Service {
 		} catch (Throwable ignored) { }
 	}
 
-	/** 立即抓一帧并翻译 */
+	/** 点击「译」：先清掉上一次的覆盖，再抓一帧翻译 */
 	private void captureOnce() {
 		try {
-			if (reader != null) {
-				final ImageReader r = reader;
-				handler.post(new Runnable() {
-					@Override
-					public void run() {
-						lastCapture = 0;   // 解除节流
-					}
-				});
-			}
-			// 主动触发一次：清空旧覆盖，等待下一帧
 			if (overlay != null) {
 				for (View v : covers) overlay.removeView(v);
 				covers.clear();
 			}
+			// 横竖屏切换后需要按新尺寸重建捕获
+			updateSize();
+			if (width != displayW || height != displayH) createDisplay();
+			requested = true;
 		} catch (Throwable ignored) { }
 	}
 

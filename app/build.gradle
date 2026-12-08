@@ -44,4 +44,10 @@ dependencies {
     // 离线词典：SQLite 用系统自带
     // OCR：ML Kit 拉丁文字识别（首次需联网下载模型，之后离线）
     implementation 'com.google.mlkit:text-recognition:16.0.0'
+    // 日文 OCR
+    implementation 'com.google.mlkit:text-recognition-japanese:16.0.0'
+    // 语种识别（判断这一行是英文还是日文）
+    implementation 'com.google.mlkit:language-id:17.0.4'
+    // 离线翻译（en→zh、ja→zh，模型首次联网下载，之后完全离线）
+    implementation 'com.google.mlkit:translate:17.0.3'
 }
