@@ -69,11 +69,9 @@ public class ScreenTranslateService extends Service {
 		handler = new Handler(thread.getLooper());
 		wm = (WindowManager) getSystemService(WINDOW_SERVICE);
 		recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS);
-		// 日文识别：用语言提示方式（JapaneseTextRecognizerOptions 在该版本没有 Builder）
+		// 日文识别：JapaneseTextRecognizerOptions 无参构造（该类没有 Builder）
 		recognizerJa = TextRecognition.getClient(
-				new TextRecognizerOptions.Builder()
-						.setLanguageHints(java.util.Arrays.asList("ja"))
-						.build());
+				new com.google.mlkit.vision.text.japanese.JapaneseTextRecognizerOptions());
 		preloadModels();
 		initTranslator();
 		initJaTranslator();
