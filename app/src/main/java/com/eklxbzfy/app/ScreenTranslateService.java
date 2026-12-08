@@ -71,7 +71,7 @@ public class ScreenTranslateService extends Service {
 		preloadModels();
 		initTranslator();
 		initJaTranslator();
-		initLanguageId();
+
 		dict = new Dict(this);
 		startForegroundNotice();
 	}
@@ -404,7 +404,7 @@ public class ScreenTranslateService extends Service {
 	private com.google.mlkit.nl.translate.Translator jaTranslator; // ja→zh
 	private TextRecognizer recognizerJa;
 	private float ocrScale = 1f;
-	private com.google.mlkit.nl.langid.LanguageIdentifier langId;
+
 	private final java.util.Map<String, String> cache =
 			new java.util.HashMap<String, String>();
 
@@ -446,13 +446,6 @@ public class ScreenTranslateService extends Service {
 		dest.mkdirs();
 		for (String c : children) {
 			copyAssetDir(assetPath + "/" + c, new File(dest, c));
-		}
-	}
-
-	private void initLanguageId() {
-		try {
-			langId = com.google.mlkit.nl.languageid.LanguageIdentification.getClient();
-		} catch (Throwable ignored) {
 		}
 	}
 
