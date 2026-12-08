@@ -111,11 +111,35 @@ public class ScreenTranslateService extends Service {
 			}
 		}, handler);
 
-		DisplayMetrics dm = getResources().getDisplayMetrics();
-		width = dm.widthPixels;
-		height = dm.heightPixels;
-		density = dm.densityDpi;
+		updateSize();
+		createDisplay();
 
+		showOverlay();
+	}
+
+	/** 按当前屏幕实际尺寸（含横竖屏）刷新 width/height */
+	private void updateSize() {
+		try {
+			android.util.DisplayMetrics dm = new android.util.DisplayMetrics();
+			android.view.Display d = wm.getDefaultDisplay();
+			d.getRealMetrics(dm);
+			width = dm.widthPixels;
+			height = dm.heightPixels;
+			density = dm.densityDpi;
+		} catch (Throwable t) {
+			DisplayMetrics dm = getResources().getDisplayMetrics();
+			width = dm.widthPixels;
+			height = dm.heightPixels;
+			density = dm.densityDpi;
+		}
+	}
+
+	private int displayW, displayH;
+
+	private void createDisplay() {
+		releaseDisplay();
+		displayW = width;
+		displayH = height;
 		reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2);
 		display = projection.createVirtualDisplay("screen", width, height, density,
 				DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader.getSurface(), null, handler);
@@ -135,8 +159,13 @@ public class ScreenTranslateService extends Service {
 				if (bmp != null) recognize(bmp);
 			}
 		}, handler);
+	}
 
-		showOverlay();
+	private void releaseDisplay() {
+		try { if (display != null) display.release(); } catch (Throwable ignored) { }
+		try { if (reader != null) reader.close(); } catch (Throwable ignored) { }
+		display = null;
+		reader = null;
 	}
 
 	private Bitmap toBitmap(Image img) {
@@ -413,6 +442,9 @@ public class ScreenTranslateService extends Service {
 				for (View v : covers) overlay.removeView(v);
 				covers.clear();
 			}
+			// 横竖屏切换后需要按新尺寸重建捕获
+			updateSize();
+			if (width != displayW || height != displayH) createDisplay();
 			requested = true;
 		} catch (Throwable ignored) { }
 	}
