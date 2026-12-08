@@ -465,6 +465,22 @@ public class ScreenTranslateService extends Service {
 		}
 	}
 
+	/** 反射构造日文识别器；不可用时返回 null，只走拉丁识别 */
+	private TextRecognizer buildJaRecognizer() {
+		try {
+			Class<?> builderCls = Class.forName(
+					"com.google.mlkit.vision.text.japanese.JapaneseTextRecognizerOptions$Builder");
+			Object builder = builderCls.getDeclaredConstructor().newInstance();
+			Object options = builderCls.getMethod("build").invoke(builder);
+			if (options instanceof TextRecognizerOptions) {
+				return TextRecognition.getClient((TextRecognizerOptions) options);
+			}
+		} catch (Throwable t) {
+			android.util.Log.w("EKLX", "日文识别器不可用: " + t);
+		}
+		return null;
+	}
+
 	private void initTranslator() {
 		try {
 			com.google.mlkit.nl.translate.TranslatorOptions opts =
