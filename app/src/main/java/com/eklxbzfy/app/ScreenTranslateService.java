@@ -334,9 +334,10 @@ public class ScreenTranslateService extends Service {
 					if (box.width() <= 0 || box.height() <= 0) continue;
 				}
 
+				final android.graphics.Rect fbox = box;
 				String cached = cache.get(raw);
 				if (cached != null) {
-					addCover(cached, box, ox, oy, sc);
+					addCover(cached, fbox, ox, oy, sc);
 					continue;
 				}
 
@@ -350,7 +351,7 @@ public class ScreenTranslateService extends Service {
 								String clean = clean(zh);
 								if (clean.isEmpty()) return;
 								cache.put(raw, clean);
-								addCover(clean, box, ox, oy, sc);
+								addCover(clean, fbox, ox, oy, sc);
 							}
 						});
 			}
