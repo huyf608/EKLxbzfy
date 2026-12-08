@@ -69,11 +69,8 @@ public class ScreenTranslateService extends Service {
 		handler = new Handler(thread.getLooper());
 		wm = (WindowManager) getSystemService(WINDOW_SERVICE);
 		recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS);
-		// 日文识别：play-services 版用 languageHints("ja") 指定语种
-		recognizerJa = TextRecognition.getClient(
-				new TextRecognizerOptions.Builder()
-						.setLanguageHints(java.util.Arrays.asList("ja"))
-						.build());
+		// 日文识别器用反射构造，避免不同 ML Kit 版本构造器差异导致编译失败
+		recognizerJa = buildJaRecognizer();
 		preloadModels();
 		initTranslator();
 		initJaTranslator();
