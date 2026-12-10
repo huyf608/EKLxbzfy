@@ -10,6 +10,8 @@ import android.widget.EditText;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.io.File;
+
 /** 离线英汉词典（ECDICT）+ 屏幕翻译入口 */
 public class MainActivity extends Activity {
 
@@ -36,6 +38,28 @@ public class MainActivity extends Activity {
 			@Override
 			public void onClick(View v) {
 				doSearch(input.getText().toString());
+			}
+		});
+
+		Button batch = (Button) findViewById(R.id.btn_batch);
+		batch.setOnClickListener(new View.OnClickListener() {
+			@Override
+			public void onClick(View v) {
+				if (!android.os.Environment.isExternalStorageManager()) {
+					Toast.makeText(MainActivity.this, "请先授予「所有文件访问」权限", Toast.LENGTH_LONG).show();
+					try {
+						startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
+					} catch (Throwable ignored) { }
+					return;
+				}
+				File root = new File("/sdcard/Download/DSH-Go/ektrans/in");
+				if (!root.exists()) {
+					Toast.makeText(MainActivity.this, "没有待翻译的目录", Toast.LENGTH_SHORT).show();
+					return;
+				}
+				Intent i = new Intent(MainActivity.this, ImageTranslateActivity.class);
+				i.putExtra("dir", root.getAbsolutePath());
+				startActivity(i);
 			}
 		});
 

@@ -45,6 +45,13 @@
         android:layout_marginTop="8dp"
         android:text="开启屏幕翻译（悬浮覆盖）" />
 
+    <Button
+        android:id="@+id/btn_batch"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:text="批量翻译图片（离线）" />
+
     <ScrollView
         android:layout_width="match_parent"
         android:layout_height="0dp"
