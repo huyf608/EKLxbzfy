@@ -78,8 +78,8 @@ public class ImageTranslateActivity extends Activity {
 			Class<?> c = Class.forName(
 					"com.google.mlkit.vision.text.japanese.JapaneseTextRecognizerOptions$Builder");
 			Object opt = c.getMethod("build").invoke(c.getDeclaredConstructor().newInstance());
-			if (opt instanceof com.google.mlkit.vision.text.TextRecognizerOptions) {
-				return TextRecognition.getClient((com.google.mlkit.vision.text.TextRecognizerOptions) opt);
+			if (opt instanceof com.google.mlkit.vision.text.latin.TextRecognizerOptions) {
+				return TextRecognition.getClient((TextRecognizerOptions) opt);
 			}
 		} catch (Throwable ignored) { }
 		return null;
